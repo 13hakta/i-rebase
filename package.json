@@ -148,7 +148,10 @@
       {
         "id": "irebase/scm/title",
         "label": "Interactive rebase",
-        "icon": "$(git-branch)"
+        "icon": {
+          "light": "resources/icons/rebase-branch-light.svg",
+          "dark": "resources/icons/rebase-branch-dark.svg"
+        }
       }
     ]
   },
