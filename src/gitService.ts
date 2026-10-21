@@ -4,14 +4,15 @@ import * as fs from 'fs';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { Command, CommitChange, RebaseCommand, ShortTodoCommand, CommitInfo, GitInfo, ConflictCheck, TodoCommand } from '../common/types';
+import { resolveSequenceEditor } from './hostEnvironment';
 
 const execFileAsync = promisify(execFile);
 
 // Object id of the empty tree - used as the "parent" of root commits
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 
-function sequenceEditor(): string {
-    return process.platform === 'win32' ? 'code.cmd --wait' : 'code --wait';
+function sequenceEditor(): string | undefined {
+    return resolveSequenceEditor();
 }
 
 const outputChannel = vscode.window.createOutputChannel('I-Rebase');
@@ -78,7 +79,7 @@ export function logGitError(context: string, error: any) {
         .filter((v) => v.length > 0)
         .join('\n');
 
-    outputChannel.appendLine(`[${new Date().toISOString()}] ${context}\n${details}\n`);
+    outputChannel.appendLine(`[${new Date().toISOString()}] ${context}${details ? `\n${details}` : ''}\n`);
 }
 
 
@@ -200,10 +201,9 @@ export class GitService {
             await execFileAsync('git', ['rebase', '-i', baseCommit], {
                 cwd: this.workspaceRoot,
                 maxBuffer: 10 * 1024 * 1024,
-                env: {
-                    ...process.env,
-                    GIT_SEQUENCE_EDITOR: sequenceEditor()
-                }
+                env: sequenceEditor()
+                    ? { ...process.env, GIT_SEQUENCE_EDITOR: sequenceEditor() }
+                    : process.env
             });
         } catch (error: any) {
             console.error('Error starting rebase:', error);
@@ -219,10 +219,9 @@ export class GitService {
             await execFileAsync('git', ['rebase', '--continue'], {
                 cwd: this.workspaceRoot,
                 maxBuffer: 10 * 1024 * 1024,
-                env: {
-                    ...process.env,
-                    GIT_SEQUENCE_EDITOR: sequenceEditor()
-                }
+                env: sequenceEditor()
+                    ? { ...process.env, GIT_SEQUENCE_EDITOR: sequenceEditor() }
+                    : process.env
             });
         } catch (error: any) {
             vscode.window.showErrorMessage(`Error continuing rebase: ${error instanceof Error ? error.message : String(error)}`);
