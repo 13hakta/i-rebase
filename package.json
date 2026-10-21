@@ -28,7 +28,9 @@
     "history",
     "visualization",
     "gui",
-    "scm"
+    "scm",
+    "cursor",
+    "antigravity"
   ],
   "activationEvents": [
     "workspaceContains:**/.git",
