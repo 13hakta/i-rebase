@@ -112,9 +112,11 @@ export class GitService {
         return path.isAbsolute(gitDir) ? gitDir : path.join(this.workspaceRoot, gitDir);
     }
 
-    // Run git without a shell
+    // Run git without a shell. core.quotepath=false keeps non-ASCII paths
+    // unquoted so returned names can be used in follow-up git commands
+    // directly (quoted "\320\244..." names would not resolve).
     private runGit(args: string[], maxBuffer: number = 10 * 1024 * 1024) {
-        return execFileAsync('git', args, {
+        return execFileAsync('git', ['-c', 'core.quotepath=false', ...args], {
             cwd: this.workspaceRoot,
             maxBuffer
         });
@@ -543,17 +545,23 @@ export class GitService {
                     processedCommands.push(`pick ${cmd.hash} # ${cmd.message}`);
                     processedCommands.push(`# ---split ${JSON.stringify(cmd)}`);
 
+                    const commitStaged = (message: string) =>
+                        `(git diff --cached --quiet || git commit -m ${this.shellQuote(message)})`;
+
                     let split_commands = ['git reset HEAD~1'];
                     for (const sc of cmd.splitted.commits) {
                         split_commands.push(`git add -A -- ${this.quoteFiles(sc.files)}`);
-                        split_commands.push(`git commit -m ${this.shellQuote(sc.message)}`);
+                        split_commands.push(commitStaged(sc.message));
                     }
 
                     // Finishing with remaining files
                     if (cmd.splitted.files && cmd.splitted.files.length > 0) {
                         split_commands.push(`git add -A -- ${this.quoteFiles(cmd.splitted.files)}`);
-                        split_commands.push(`git commit -m ${this.shellQuote(cmd.message)}`);
+                        split_commands.push(commitStaged(cmd.message));
                     }
+
+                    split_commands.push('git add -u');
+                    split_commands.push(commitStaged(cmd.message));
 
                     processedCommands.push(`# ---hidden-exec`);
                     processedCommands.push(`exec ${split_commands.join('&&')}`);
@@ -702,25 +710,48 @@ export class GitService {
         return hash;
     }
 
-    // Changed-file entries of a commit: {status, oldPath, path} per file
+    // Changed-file entries of a commit: {status, oldPath?, path} per file.
     async getCommitDiffFiles(hash: string): Promise<Array<{ status: string; oldPath?: string; path: string }>> {
         const { stdout } = await this.runGit([
-            'diff-tree', '--root', '--no-commit-id', '--name-status', '-r', '-M', hash
+            'diff-tree', '--root', '--no-commit-id', '--name-status', '-r', '--no-renames', '-z', hash
         ]);
         const files: Array<{ status: string; oldPath?: string; path: string }> = [];
 
-        for (const line of stdout.split('\n')) {
-            if (!line.trim()) continue;
-            const parts = line.split('\t');
-            if (parts[0].startsWith('R') || parts[0].startsWith('C')) {
-                if (parts.length >= 3)
-                    files.push({ status: parts[0][0], oldPath: parts[1], path: parts[2] });
-            } else if (parts.length >= 2) {
-                files.push({ status: parts[0], path: parts[1] });
+        // -z: fields are NUL-separated so paths with spaces/special characters
+        // are never quoted
+        const fields = stdout.split('\0').filter(f => f.length > 0);
+
+        for (let i = 0; i < fields.length; i++) {
+            const status = fields[i];
+            if (status.length < 1 || /^[ACDMTUXB]/.test(status) === false)
+                continue;
+
+            const path = fields[++i];
+            if (path === undefined)
+                break;
+
+            // Copies/renames would list two paths, but --no-renames is on:
+            // copies still carry source + destination
+            if (/^C/.test(status)) {
+                const source = fields[++i];
+                if (source !== undefined)
+                    files.push({ status: 'C', oldPath: source, path });
+            } else {
+                files.push({ status: status[0], path });
             }
         }
 
         return files;
+    }
+
+    // First line of the commit message, used for diff editor titles
+    async getCommitSubject(hash: string): Promise<string> {
+        try {
+            const { stdout } = await this.runGit(['log', '-1', '--format=%s', hash]);
+            return stdout.trim();
+        } catch {
+            return '';
+        }
     }
 
     // File content at a given commit for the firebase: content provider
