@@ -230,13 +230,34 @@ export class RebaseEditorProvider implements vscode.CustomTextEditorProvider {
                 query: commit
             });
 
-            const entries: Array<[vscode.Uri, vscode.Uri, vscode.Uri]> = files.map(f => [
-                gitUri(parentCommit, f.oldPath ?? f.path),
-                gitUri(hash, f.path),
-                vscode.Uri.file(`${gitService.getWorkspaceRoot()}/${f.path}`)
-            ]);
+            // Entry layout: [labelUri, originalUri?, modifiedUri?].
+            const entries: Array<[vscode.Uri, vscode.Uri | undefined, vscode.Uri | undefined]> = files.map(f => {
+                switch (f.status) {
+                    case 'A':
+                        return [gitUri(hash, f.path), undefined, gitUri(hash, f.path)];
+                    case 'D':
+                        return [gitUri(parentCommit, f.path), gitUri(parentCommit, f.path), undefined];
+                    default:
+                        // M (and C: content diff of the new path against the
+                        // copy source is shown via the explicit old path)
+                        return [
+                            vscode.Uri.file(`${gitService.getWorkspaceRoot()}/${f.path}`),
+                            f.oldPath
+                                ? gitUri(parentCommit, f.oldPath)
+                                : gitUri(parentCommit, f.path),
+                            gitUri(hash, f.path)
+                        ];
+                }
+            });
 
-            const title = `${hash.substring(0, 8)} — ${files.length} file${files.length > 1 ? 's' : ''} changed`;
+            const subject = await gitService.getCommitSubject(hash);
+            const shown = files.slice(0, 3).map(f =>
+                f.oldPath
+                    ? `${f.oldPath.split('/').pop()} → ${f.path.split('/').pop()}`
+                    : f.path.split('/').pop()
+            );
+            const suffix = files.length > 3 ? ` +${files.length - 3} more` : '';
+            const title = `${subject || hash.substring(0, 8)} (${hash.substring(0, 8)}) — ${shown.join(', ')}${suffix}`;
             await vscode.commands.executeCommand('vscode.changes', title, entries);
         } catch (error) {
             logGitError(`Failed to open diff for commit ${hash}`, error);
