@@ -14,12 +14,20 @@ I-Rebase is a Visual Studio Code extension that provides an interactive editor f
 - Undo/redo capabilities
 - Search functionality
 - Keyboard shortcuts support. Arrow keys to navigate, Ctrl+Left/Ctrl-Right to switch action.
+- Support VS Code forks
+
 
 Main window
+
 ![I-Rebase](resources/main.png)
 
-Split dialog
+Split commit dialog
+
 ![Split dialog in I-Rebase](resources/split.png)
+
+Submenu in Source Control Management (SCM)
+
+![Split dialog in I-Rebase](resources/submenu.png)
 
 ## How to Use
 
@@ -46,11 +54,11 @@ The I-Rebase extension provides the following settings:
 ## Requirements
 
 - Git must be installed and accessible from the command line
-- VS Code version 1.93.0 or higher
+- Works in VS Code 1.93.0+, Cursor and Antigravity IDE
 
-### Set VS Code as the Default Rebase Editor
+### Set the IDE as the Default Rebase Editor
 
-To make VS Code the editor that pops up whenever you run git rebase -i in your terminal, run this command:
+To make your IDE the editor that pops up whenever you run `git rebase -i` in your terminal, use its CLI command:
 
 `git config --global core.editor "code --wait"`
 
