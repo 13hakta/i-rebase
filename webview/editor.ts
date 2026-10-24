@@ -217,7 +217,8 @@ declare function acquireVsCodeApi(): VsCodeApi;
         rows.splice(insertIndex, 0, execRow);
         selectedRowIndex = insertIndex;
         resetFlags();
-        render();
+
+        rerenderRange(insertIndex, rows.length - 1);
     }
 
     function removeExecCommand(index: number): void {
@@ -235,7 +236,7 @@ declare function acquireVsCodeApi(): VsCodeApi;
         }
 
         resetFlags();
-        render();
+        rerenderRange(index, rows.length - 1);
     }
 
     function findIntersections(): void {
@@ -245,12 +246,15 @@ declare function acquireVsCodeApi(): VsCodeApi;
         if (intersectBtn.classList.contains('pressed')) {
             intersectBtn.classList.remove('pressed');
 
-            rows.forEach(commit => {
+            // Toggle marks in place - the rows themselves did not change
+            rows.forEach((commit, i) => {
+                if (!commit.main && !commit.dependant)
+                    return;
                 commit.main = false;
                 commit.dependant = false;
+                rowsContainer?.querySelector(`tr[data-index="${i}"]`)?.classList.remove('main', 'dependant');
             });
 
-            render();
             return;
         }
 
@@ -339,24 +343,60 @@ declare function acquireVsCodeApi(): VsCodeApi;
         if (!commit)
             return;
 
+        // Same conflict on the same commit and no stale marks elsewhere -
+        // skip the re-render to avoid a visible flash
+        const unchanged = commit.hasConflict === true &&
+            JSON.stringify(commit.conflictFiles ?? []) === JSON.stringify(conflictFiles) &&
+            rows.every(r => r === commit || !r.hasConflict);
+
+        if (unchanged)
+            return;
+
+        // Only the reported commit keeps the flag; drop stale marks from others
+        rows.forEach(r => {
+            if (r !== commit) {
+                r.hasConflict = false;
+                r.conflictFiles = [];
+            }
+        });
+
         commit.hasConflict = true;
         commit.conflictFiles = structuredClone(conflictFiles);
 
-        render();
+        const idx = rows.indexOf(commit);
+        if (idx >= 0)
+            rerenderRow(idx);
     }
 
-    function markIntersections(hash: string, intersections: string[]): void {
-        resetFlags();
+    // Applies intersection marks; returns false when the marks did not change
+    // (the caller then skips the re-render)
+    function markIntersections(hash: string, intersections: string[]): boolean {
+        const deps = new Set(intersections);
+
+        const currentMain = rows.find(r => r.main);
+        const currentDeps = rows.filter(r => r.dependant).map(r => r.hash);
+        if (currentMain?.hash === hash &&
+            currentDeps.length === deps.size &&
+            currentDeps.every(h => deps.has(h)))
+            return false;
+
+        rows.forEach(r => {
+            r.main = false;
+            r.dependant = false;
+            r.hasConflict = false;
+            r.conflictFiles = [];
+        });
 
         const commit = rows.find(c => c.hash === hash)!;
         commit.main = true;
 
-        rows.map(r => {
-            if (intersections.includes(r.hash))
+        rows.forEach(r => {
+            if (deps.has(r.hash))
                 r.dependant = true;
         });
-    }
 
+        return true;
+    }
     function rowStateFlags(cur: Commit[], initOrder: Commit[]): RowFlag[] {
         const initPos = new Map(initOrder.map((x, i) => [x.hash, i]));
         const initCmd = new Map(initOrder.map((x) => [x.hash, String(x.command).toLowerCase()]));
@@ -371,19 +411,13 @@ declare function acquireVsCodeApi(): VsCodeApi;
         const searchInput = document.getElementById('search') as HTMLInputElement;
         searchQuery = searchInput.value.trim();
 
-        // Clear previous highlights
-        rowsContainer.querySelectorAll('tr').forEach(el => {
-            el.classList.remove('highlight');
-        });
+        const highlighted = rows.map((r, i) =>
+            searchPattern && r.message && r.message.match(searchPattern) ? i : -1
+        );
 
         if (!searchQuery) {
             searchPattern = null;
-            render(); // Re-render without highlighting
-            return;
-        }
-
-        // Prepare search pattern based on settings
-        if (useRegex) {
+        } else if (useRegex) {
             try {
                 searchPattern = new RegExp(searchQuery, caseSensitive ? 'g' : 'gi');
             } catch (_e) {
@@ -396,8 +430,20 @@ declare function acquireVsCodeApi(): VsCodeApi;
             searchPattern = new RegExp(escapedQuery, caseSensitive ? 'g' : 'gi');
         }
 
-        // Re-render with highlighting
-        render();
+        if (!rowsContainer)
+            return;
+
+        rowsContainer.querySelectorAll('tr.highlight').forEach(el => {
+            el.classList.remove('highlight');
+        });
+
+        if (!searchPattern)
+            return;
+
+        for (const i of highlighted) {
+            if (i >= 0)
+                rowsContainer.querySelector(`tr[data-index="${i}"]`)?.classList.add('highlight');
+        }
     }
 
     function setContent(commits: Commit[]): void {
@@ -446,30 +492,123 @@ declare function acquireVsCodeApi(): VsCodeApi;
                     commit.splitted.files = result.remainingFiles;
 
                 resetFlags(); // Reset flags when files are reassigned during split
-                render(); // Refresh the main table to show the split commits
+                // Rebuild only the affected row group (splitted sub-rows live in it)
+                const idx = rows.indexOf(commit);
+                if (idx >= 0)
+                    rerenderRow(idx);
             }
         });
+    }
+
+    let floatingDropdown: HTMLElement | undefined;
+    let dropdownHideTimer: ReturnType<typeof setTimeout> | undefined;
+
+    function ensureFloatingDropdown(): HTMLElement {
+        if (!floatingDropdown) {
+            const dd = document.createElement('div');
+            dd.id = 'floating-action-dropdown';
+            dd.className = 'action-dropdown-menu';
+            document.body.appendChild(dd);
+
+            // Keep the dropdown open while the pointer is over it
+            dd.addEventListener('mouseenter', () => clearTimeout(dropdownHideTimer));
+            dd.addEventListener('mouseleave', () => {
+                dropdownHideTimer = setTimeout(() => {
+                    dd.style.display = 'none';
+                }, 200);
+            });
+
+            floatingDropdown = dd;
+        }
+
+        return floatingDropdown;
     }
 
     function render(): void {
         if (!rowsContainer) return;
 
-        // Create floating dropdown container if it doesn't exist
-        let floatingDropdown = document.getElementById('floating-action-dropdown');
-        if (!floatingDropdown) {
-            floatingDropdown = document.createElement('div');
-            floatingDropdown.id = 'floating-action-dropdown';
-            floatingDropdown.className = 'action-dropdown-menu';
-            document.body.appendChild(floatingDropdown);
-        }
-
-        // Clear any existing items in the floating dropdown
-        floatingDropdown.innerHTML = '';
-
+        ensureFloatingDropdown().innerHTML = '';
         rowsContainer.innerHTML = '';
+
         const flags = rowStateFlags(rows, initialRows);
         rows.forEach((r, uiIndex) => {
-            const tr = document.createElement('tr');
+            rowsContainer.appendChild(buildCommitRows(r, uiIndex, flags));
+        });
+    }
+
+    // Rebuild a single row group (main <tr> + splitted/conflict sub-rows) in
+    // place. The rest of the table - selection, scroll position, focus - is
+    // not touched. Falls back to a full render if the row is not in the DOM.
+    function rerenderRow(uiIndex: number): void {
+        if (!rowsContainer || uiIndex < 0 || uiIndex >= rows.length)
+            return;
+
+        const oldTr = rowsContainer.querySelector(`tr[data-index="${uiIndex}"]`);
+        if (!oldTr) {
+            render();
+            return;
+        }
+
+        // Sub-rows (splitted/conflict) follow the main row and carry no index
+        let next: Element | null = oldTr.nextElementSibling;
+        while (next && !next.hasAttribute('data-index')) {
+            const after: Element | null = next.nextElementSibling;
+            next.remove();
+            next = after;
+        }
+
+        const flags = rowStateFlags(rows, initialRows);
+        oldTr.replaceWith(buildCommitRows(rows[uiIndex], uiIndex, flags));
+    }
+
+    // Rebuild the contiguous range of rows whose position/content changed
+    // after a move (from..to inclusive).
+    function rerenderRange(from: number, to: number): void {
+        if (!rowsContainer)
+            return;
+
+        const lo = Math.max(0, Math.min(from, to));
+        const hi = Math.min(rows.length - 1, Math.max(from, to));
+        if (lo > hi)
+            return;
+
+        // First main row after the range - insertion anchor
+        let anchor: Element | null = null;
+        for (const tr of Array.from(rowsContainer.querySelectorAll('tr[data-index]'))) {
+            if (parseInt(tr.getAttribute('data-index')!, 10) > hi) {
+                anchor = tr;
+                break;
+            }
+        }
+
+        const first = rowsContainer.querySelector(`tr[data-index="${lo}"]`);
+        if (!first) {
+            render();
+            return;
+        }
+
+        // Remove the old rows of the range: main rows plus their sub-rows,
+        // from the first main row up to (not including) the anchor
+        let node: Element | null = first;
+        while (node && node !== anchor) {
+            const after: Element | null = node.nextElementSibling;
+            node.remove();
+            node = after;
+        }
+
+        const flags = rowStateFlags(rows, initialRows);
+        const fragment = document.createDocumentFragment();
+        for (let i = lo; i <= hi; i++)
+            fragment.appendChild(buildCommitRows(rows[i], i, flags));
+
+        rowsContainer.insertBefore(fragment, anchor);
+    }
+
+    // Build the DOM for one commit: the main <tr> plus any splitted/conflict
+    // sub-rows, wrapped in a fragment for the caller to place.
+    function buildCommitRows(r: Commit, uiIndex: number, flags: RowFlag[]): DocumentFragment {
+        const fragment = document.createDocumentFragment();
+        const tr = document.createElement('tr');
             tr.dataset.index = String(uiIndex);
             tr.dataset.command = r.command;
 
@@ -591,8 +730,8 @@ declare function acquireVsCodeApi(): VsCodeApi;
                     selectRow(uiIndex);
                 });
 
-                rowsContainer.appendChild(tr);
-                return; // Skip normal commit rendering
+                fragment.appendChild(tr);
+                return fragment;
             }
 
             // Command cell
@@ -638,7 +777,7 @@ declare function acquireVsCodeApi(): VsCodeApi;
                             currentAction.title = newCmdDef ? newCmdDef.full : 'Pick';
                             currentAction.className = 'current-action-btn cmd-' + def.v;
 
-                            render(); // Re-render with current search pattern
+                            rerenderRow(uiIndex);
                             floatingDropdown!.style.display = 'none'; // Hide dropdown after selection
                         });
 
@@ -661,19 +800,6 @@ declare function acquireVsCodeApi(): VsCodeApi;
                         if (!mouseOverDropdown) {
                             floatingDropdown!.style.display = 'none';
                         }
-                    }, 200);
-                });
-
-                // Add mouseenter to the floating dropdown to prevent hiding when hovering over it
-                floatingDropdown.addEventListener('mouseenter', () => {
-                    clearTimeout(hideTimeoutId);
-                });
-
-                // Add mouseleave to the floating dropdown to hide it when leaving
-                let hideTimeoutId: ReturnType<typeof setTimeout>;
-                floatingDropdown.addEventListener('mouseleave', (_e) => {
-                    hideTimeoutId = setTimeout(() => {
-                        floatingDropdown!.style.display = 'none';
                     }, 200);
                 });
 
@@ -714,7 +840,7 @@ declare function acquireVsCodeApi(): VsCodeApi;
                     b.addEventListener('click', () => {
                         pushState();
                         rows[uiIndex].command = def.v;
-                        render(); // Re-render with current search pattern
+                        rerenderRow(uiIndex);
                     });
                     group.appendChild(b);
                 });
@@ -864,7 +990,7 @@ declare function acquireVsCodeApi(): VsCodeApi;
                 selectRow(uiIndex);
             });
 
-            rowsContainer.appendChild(tr);
+            fragment.appendChild(tr);
 
             if ((r.command === 'edit') && r.splitted && r.splitted.commits) {
                 for (const commit of r.splitted.commits) {
@@ -885,7 +1011,7 @@ declare function acquireVsCodeApi(): VsCodeApi;
                     trSplitted.appendChild(tdEmpty);
                     trSplitted.appendChild(tdMessage);
                     trSplitted.appendChild(tdAmount);
-                    rowsContainer.appendChild(trSplitted);
+                    fragment.appendChild(trSplitted);
                 }
             }
 
@@ -908,9 +1034,10 @@ declare function acquireVsCodeApi(): VsCodeApi;
                 trConflicts.appendChild(tdSignMark);
                 trConflicts.appendChild(tdConflictMark);
                 trConflicts.appendChild(tdConflictDescription);
-                rowsContainer.appendChild(trConflicts);
+                fragment.appendChild(trConflicts);
             }
-        });
+
+        return fragment;
     }
 
     function move(from: number, to: number): void {
@@ -933,7 +1060,8 @@ declare function acquireVsCodeApi(): VsCodeApi;
         } else if (selectedRowIndex < from && selectedRowIndex >= to) {
             selectedRowIndex++;
         }
-        render();
+
+        rerenderRange(from, to);
     }
 
     function dragMove(from: number, to: number): void {
@@ -962,14 +1090,32 @@ declare function acquireVsCodeApi(): VsCodeApi;
         } else if (selectedRowIndex < from && selectedRowIndex >= to) {
             selectedRowIndex++;
         }
-        render();
+
+        rerenderRange(from, to);
     }
 
-    // Function to select a row by index
+    // Function to select a row by index - class toggle only
     function selectRow(index: number): void {
-        if (index >= 0 && index < rows.length) {
-            selectedRowIndex = index;
-            render();
+        if (index < 0 || index >= rows.length || index === selectedRowIndex)
+            return;
+
+        const prevIndex = selectedRowIndex;
+        selectedRowIndex = index;
+
+        const table = rowsContainer;
+        if (!table)
+            return;
+
+        if (prevIndex >= 0)
+            table.querySelector(`tr[data-index="${prevIndex}"]`)?.classList.remove('selected');
+        const nextTr = table.querySelector(`tr[data-index="${index}"]`);
+        nextTr?.classList.add('selected');
+
+        // Reword rows get their message input focused on selection
+        const input = nextTr?.querySelector<HTMLInputElement>('.subject-input');
+        if (input) {
+            input.focus();
+            input.select();
         }
     }
 
@@ -996,7 +1142,7 @@ declare function acquireVsCodeApi(): VsCodeApi;
 
         rows[rowIndex].command = CMDS[currentIndex];
 
-        render();
+        rerenderRow(rowIndex);
     }
 
     // Add keyboard event listener
@@ -1206,12 +1352,18 @@ declare function acquireVsCodeApi(): VsCodeApi;
                 resetHistory();
                 break;
             case 'clearConflicts':
-                resetFlags();
-                render();
+                // Re-render only when there is something to clear
+                if (rows.some(r => r.hasConflict || (r.conflictFiles && r.conflictFiles.length > 0))) {
+                    resetFlags();
+                    // Conflict state lives in row classes and sub-rows - drop
+                    // them in place instead of rebuilding the table
+                    rowsContainer.querySelectorAll('tr.conflicts').forEach(el => el.remove());
+                    rowsContainer.querySelectorAll('tr.conflict').forEach(el => el.classList.remove('conflict'));
+                }
                 break;
             case 'intersections':
-                markIntersections(message.hash, message.intersections);
-                render();
+                if (markIntersections(message.hash, message.intersections))
+                    render();
                 break;
         }
     });
