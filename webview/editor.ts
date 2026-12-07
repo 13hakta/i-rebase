@@ -849,13 +849,15 @@ declare function acquireVsCodeApi(): VsCodeApi;
 
             // Message cell
             const tdMsg = document.createElement('td');
+            const msgContent = document.createElement('div');
+            msgContent.className = 'msg-content';
 
             if (r.command === 'edit') {
                 const split = document.createElement('button');
                 split.textContent = '✂️';
                 split.className = 'cut-btn';
                 split.addEventListener('click', () => requestsplitEditor(uiIndex));
-                tdMsg.appendChild(split);
+                msgContent.appendChild(split);
             }
 
             const badges = document.createElement('span');
@@ -872,11 +874,13 @@ declare function acquireVsCodeApi(): VsCodeApi;
                 b.textContent = lb;
                 badges.appendChild(b);
             });
-            tdMsg.appendChild(badges);
+            msgContent.appendChild(badges);
 
             // Create input field for reword command, span for others
             let subjectElement: HTMLElement;
             if (r.command === 'reword') {
+                // Badges and the input share one line - the input fills the rest
+                msgContent.classList.add('reword');
                 const inputEl = document.createElement('input');
                 inputEl.type = 'text';
                 inputEl.className = 'subject-input';
@@ -917,7 +921,8 @@ declare function acquireVsCodeApi(): VsCodeApi;
                 spanEl.textContent = originalMessage;
                 subjectElement = spanEl;
             }
-            tdMsg.appendChild(subjectElement);
+            msgContent.appendChild(subjectElement);
+            tdMsg.appendChild(msgContent);
 
             // Author cell
             const tdAuthor = document.createElement('td');
