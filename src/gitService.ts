@@ -314,11 +314,9 @@ export class GitService {
                 return;
 
             const rebaseMergeDir = path.join(gitDir, 'rebase-merge');
-            const is_rebase_active = fs.existsSync(rebaseMergeDir);
 
-            if (is_rebase_active) {
-                const ontoPath = path.join(rebaseMergeDir, 'onto');
-                return fs.readFileSync(ontoPath, 'utf-8').toString().trim();
+            if (fs.existsSync(rebaseMergeDir)) {
+                return fs.readFileSync(path.join(rebaseMergeDir, 'onto'), 'utf-8').toString().trim();
             };
         } catch (error) {
             console.error('Error checking if rebase is in progress:', error);
@@ -412,8 +410,7 @@ export class GitService {
             return true;
         } catch (error) {
             logGitError('Failed to stash changes', error);
-            const info = classifyGitError(error);
-            vscode.window.showErrorMessage(`Failed to stash changes: ${info.message}`);
+            vscode.window.showErrorMessage(`Failed to stash changes: ${classifyGitError(error).message}`);
             return false;
         }
     }
