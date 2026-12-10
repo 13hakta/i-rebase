@@ -8,9 +8,6 @@ import { TodoCommand, CommitChange } from '../common/types';
 // ourselves via `git show <rev>:<path>`.
 const IREBASE_GIT_SCHEME = 'irebase-git';
 
-// Object id of the empty tree - parent of root commits
-const EMPTY_TREE_ID = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
-
 class GitContentProvider implements vscode.TextDocumentContentProvider {
     constructor(private readonly gitService: GitService) { }
 
@@ -216,7 +213,7 @@ export class RebaseEditorProvider implements vscode.CustomTextEditorProvider {
         try {
             const { stdout } = await gitService.runGitPublic(['rev-list', '--parents', '--no-walk', hash]);
             const parents = stdout.trim().split(/\s+/).slice(1);
-            const parentCommit = parents.length > 0 ? parents[0] : EMPTY_TREE_ID;
+            const parentCommit = parents.length > 0 ? parents[0] : await gitService.getEmptyTreeHash();
 
             const files = await gitService.getCommitDiffFiles(hash);
             if (files.length === 0) {
