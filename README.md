@@ -15,6 +15,7 @@ I-Rebase is a Visual Studio Code extension that provides an interactive editor f
 - Search functionality
 - Keyboard shortcuts support. Arrow keys to navigate, Ctrl+Left/Ctrl-Right to switch action.
 - Support VS Code forks
+- Support repositories with both SHA-1 (40-char hashes) and SHA-256 (64-char hashes) object formats
 
 
 Main window
@@ -54,7 +55,7 @@ The I-Rebase extension provides the following settings:
 ## Requirements
 
 - Git must be installed and accessible from the command line
-- Works in VS Code 1.93.0+, Cursor and Antigravity IDE
+- Works in VS Code 1.93.0+ and forks, Cursor and Antigravity IDE
 
 ### Set the IDE as the Default Rebase Editor
 
