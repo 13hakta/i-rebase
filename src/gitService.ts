@@ -8,8 +8,18 @@ import { resolveSequenceEditor } from './hostEnvironment';
 
 const execFileAsync = promisify(execFile);
 
-// Object id of the empty tree - used as the "parent" of root commits
-const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+// Object ids of the empty tree per object format - used as the "parent" of
+// root commits during conflict simulation
+const EMPTY_TREE_SHA1 = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+const EMPTY_TREE_SHA256 = '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321';
+
+// Full object id: 40 hex chars (sha1) or 64 hex chars (sha256). Every place
+// that recognizes raw git output must accept both lengths.
+const FULL_HASH_RE = /^[a-f0-9]{40}$|^[a-f0-9]{64}$/;
+
+function isFullHash(value: string): boolean {
+    return FULL_HASH_RE.test(value);
+}
 
 function sequenceEditor(): string | undefined {
     return resolveSequenceEditor();
@@ -91,6 +101,8 @@ export class GitService {
     // already merged in order; prefixTrees[i] - accumulated tree after applying
     // the first i+1 commits; baseRef - commit the simulation started from.
     private check_state?: { baseRef: string; plan: string[]; prefixTrees: string[] };
+    // Object format of the repository (sha1 or sha256), detected lazily
+    private objectFormat?: 'sha1' | 'sha256';
     private workspaceRoot: string | undefined;
 
     constructor() {
@@ -110,6 +122,29 @@ export class GitService {
         const gitDir = stdout.trim().replace(/^"|"$/g, '');
 
         return path.isAbsolute(gitDir) ? gitDir : path.join(this.workspaceRoot, gitDir);
+    }
+
+    // Object format of the repository: sha1 (40-char hashes) or sha256
+    // (64-char hashes). Detected once and cached for the service lifetime.
+    private async getObjectFormat(): Promise<'sha1' | 'sha256'> {
+        if (this.objectFormat)
+            return this.objectFormat;
+
+        try {
+            const { stdout } = await this.runGit(['rev-parse', '--show-object-format']);
+            this.objectFormat = stdout.trim() === 'sha256' ? 'sha256' : 'sha1';
+        } catch (error) {
+            // Old git without --show-object-format only supports sha1
+            this.objectFormat = 'sha1';
+        }
+
+        return this.objectFormat;
+    }
+
+    // Object id of the empty tree for the repository's object format - used as
+    // the merge base for root commits.
+    async getEmptyTreeHash(): Promise<string> {
+        return (await this.getObjectFormat()) === 'sha256' ? EMPTY_TREE_SHA256 : EMPTY_TREE_SHA1;
     }
 
     // Run git without a shell. core.quotepath=false keeps non-ASCII paths
@@ -132,6 +167,7 @@ export class GitService {
         this.cache_files.clear();
         this.cache_full.clear();
         this.check_state = undefined;
+        this.objectFormat = undefined;
     }
 
     // Parse git log output in custom format
@@ -146,7 +182,9 @@ export class GitService {
             const parts = line.split('|');
             if (parts.length < 2) continue;
 
-            const hash = parts[0].substring(0, 8);
+            // %h yields git's own unambiguous abbreviation - keep it verbatim
+            // as the cache key (7+ chars for sha1, 9+ for sha256)
+            const hash = parts[0];
             const author = parts[1] || 'n/a';
             const date = parts[2] || 'n/a';
             const refsRaw = parts[3] || '';
@@ -469,9 +507,8 @@ export class GitService {
                         let cmd: RebaseCommand = JSON.parse(data);
                         linesData.pop();
                         linesData.push(cmd);
-                        const hash = cmd.hash.substring(0, 8);
-                        if (!this.cache_info.has(hash))
-                            missingHashes.add(hash);
+                        if (!this.cache_info.has(cmd.hash))
+                            missingHashes.add(cmd.hash);
 
                         continue;
                     }
@@ -498,8 +535,7 @@ export class GitService {
             const match = trimmed.match(/^(pick|reword|edit|squash|fixup|drop)\s+(\S+)(?:\s+#?\s*(.*))?$/);
 
             if (match) {
-                const [_, command, hashLong, message] = match;
-                const hash = hashLong.substring(0, 8)
+                const [_, command, hash, message] = match;
                 linesData.push({ command: command as Command, hash, message });
 
                 if (!this.cache_info.has(hash))
@@ -640,7 +676,7 @@ export class GitService {
                     const trimmed = line.trim();
                     if (!trimmed) continue;
 
-                    if (/^[a-f0-9]{40}$/.test(trimmed)) {
+                    if (isFullHash(trimmed)) {
                         currentHash = trimmed;
                         result.set(currentHash, []);
                     } else if (currentHash) {
@@ -688,8 +724,9 @@ export class GitService {
         return intersections;
     }
 
-    // Full 40-char hash of a commit, used to normalize cache keys below.
-    // Unresolvable ids map to themselves so callers never see a throw.
+    // Full hash of a commit (40 chars for sha1, 64 for sha256), used to
+    // normalize cache keys below. Unresolvable ids map to themselves so
+    // callers never see a throw.
     private async resolveFullHash(hash: string): Promise<string> {
         const cached = this.cache_full.get(hash);
         if (cached)
@@ -698,7 +735,7 @@ export class GitService {
         try {
             const { stdout } = await this.runGit(['rev-parse', '--verify', '--quiet', `${hash}^{commit}`]);
             const full = stdout.trim();
-            if (/^[a-f0-9]{40}$/.test(full)) {
+            if (isFullHash(full)) {
                 this.cache_full.set(hash, full);
                 return full;
             }
@@ -779,7 +816,7 @@ export class GitService {
                     if (done.split('\n').some(line => line.trim().length > 0 && !line.startsWith('#'))) {
                         const { stdout } = await this.runGit(['rev-parse', 'HEAD']);
                         const head = stdout.trim();
-                        if (head && /^[a-f0-9]{40}$/.test(head))
+                        if (head && isFullHash(head))
                             baseRef = head;
                     }
                 }
@@ -797,13 +834,13 @@ export class GitService {
             return { success: true };
 
         // Hashes coming from the todo editor may be abbreviated (the webview uses %h).
-        // Resolve them to full 40-char hashes in a single batch, otherwise lookups
-        // against full hashes returned by rev-list would fail.
+        // Resolve them to full hashes in a single batch, otherwise lookups against
+        // full hashes returned by rev-list would fail.
         let commitsToApply: string[];
         try {
             const { stdout } = await this.runGit(['rev-parse', ...commitsToApplyRaw]);
             const resolved = stdout.split('\n').map(s => s.trim()).filter(s => s.length > 0);
-            if (resolved.length !== commitsToApplyRaw.length || resolved.some(h => !/^[a-f0-9]{40}$/.test(h)))
+            if (resolved.length !== commitsToApplyRaw.length || resolved.some(h => !isFullHash(h)))
                 throw new Error('Unexpected rev-parse output');
             commitsToApply = resolved;
         } catch (error) {
@@ -814,17 +851,17 @@ export class GitService {
             };
         }
 
-        // Helper: get tree hash of a commit, returns 40-char hex or throws
+        // Helper: get tree hash of a commit, returns a full hash or throws
         const getTreeHash = async (commit: string): Promise<string> => {
             const { stdout } = await this.runGit(['rev-parse', `${commit}^{tree}`]);
             const tree = stdout.trim();
-            if (!tree || !/^[a-f0-9]{40}$/.test(tree)) {
+            if (!tree || !isFullHash(tree)) {
                 throw new Error(`Invalid tree hash for commit ${commit}`);
             }
             return tree;
         };
 
-        const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+        const emptyTree = await this.getEmptyTreeHash();
 
         // Current tree we have after applying previous commits.
         // Resume from the cached prefix if the base and the plan's beginning are
@@ -851,7 +888,7 @@ export class GitService {
 
         try {
             // Cached tree unavailable or malformed – fall back to a full simulation
-            if (startIdx > 0 && /^[a-f0-9]{40}$/.test(this.check_state!.prefixTrees[startIdx - 1]))
+            if (startIdx > 0 && isFullHash(this.check_state!.prefixTrees[startIdx - 1]))
                 currentTree = this.check_state!.prefixTrees[startIdx - 1];
             else {
                 startIdx = 0;
@@ -867,7 +904,7 @@ export class GitService {
         try {
             const { stdout } = await this.runGit(['rev-parse', ...commitsToApply.map(h => `${h}^{tree}`)]);
             const trees = stdout.split('\n').map(s => s.trim()).filter(s => s.length > 0);
-            if (trees.length !== commitsToApply.length || trees.some(t => !/^[a-f0-9]{40}$/.test(t)))
+            if (trees.length !== commitsToApply.length || trees.some(t => !isFullHash(t)))
                 throw new Error('Unexpected rev-parse output');
             commitsToApply.forEach((h, i) => commitTrees.set(h, trees[i]));
         } catch (error) {
@@ -904,7 +941,7 @@ export class GitService {
             try {
                 const { stdout } = await this.runGit(['rev-parse', ...uniqueParents.map(h => `${h}^{tree}`)]);
                 const trees = stdout.split('\n').map(s => s.trim()).filter(s => s.length > 0);
-                if (trees.length !== uniqueParents.length || trees.some(t => !/^[a-f0-9]{40}$/.test(t)))
+                if (trees.length !== uniqueParents.length || trees.some(t => !isFullHash(t)))
                     throw new Error('Unexpected rev-parse output');
                 uniqueParents.forEach((h, i) => parentTrees.set(h, trees[i]));
             } catch (error) {
@@ -933,7 +970,7 @@ export class GitService {
             const commitTree = commitTrees.get(commitHash)!;
             // No parent (root commit) – use empty tree as merge base
             const parents = parentMap.get(commitHash) ?? [];
-            const parentTree = parents.length > 0 ? parentTrees.get(parents[0])! : EMPTY_TREE;
+            const parentTree = parents.length > 0 ? parentTrees.get(parents[0])! : emptyTree;
 
             if (parentTree === currentTree) {
                 currentTree = commitTree;
@@ -958,7 +995,7 @@ export class GitService {
             if (exitCode === 0) {
                 // Successful merge – stdout contains the resulting tree hash
                 const mergedTree = mergeStdout.trim();
-                if (!mergedTree || !/^[a-f0-9]{40}$/.test(mergedTree)) {
+                if (!mergedTree || !isFullHash(mergedTree)) {
                     return {
                         success: false,
                         hash: commitHash,
@@ -984,7 +1021,7 @@ export class GitService {
             // Conflicts: first line is the (partial) merged tree, then a blank line
             // and the list of conflicted file paths, one per line
             const lines = mergeStdout.split('\n').map(l => l.trim()).filter(l => l.length > 0);
-            const conflictFiles = lines.filter(l => !/^[a-f0-9]{40}$/.test(l));
+            const conflictFiles = lines.filter(l => !isFullHash(l));
 
             saveState();
 
