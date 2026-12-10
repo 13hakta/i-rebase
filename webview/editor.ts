@@ -934,8 +934,7 @@ declare function acquireVsCodeApi(): VsCodeApi;
             const tdHash = document.createElement('td');
             const hashEl = document.createElement('div');
             hashEl.className = 'hash hash-link';
-            const hashText = (r.hash || '').slice(0, 8);
-            hashEl.textContent = hashText;
+            hashEl.textContent = (r.hash || '').slice(0, 8);
             hashEl.title = 'Open commit diff: ' + (r.hash || '');
             hashEl.addEventListener('click', (e) => {
                 e.stopPropagation(); // keep row selection unchanged
