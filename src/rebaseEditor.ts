@@ -83,13 +83,12 @@ export class RebaseEditorProvider implements vscode.CustomTextEditorProvider {
             e.waitUntil(
                 this.requestLatestContent(view).then(commands => {
                     preventUpdate = true;
-                    const data = gitService.commandsToDo(commands);
 
                     const fullRange = new vscode.Range(
                         document.positionAt(0),
                         document.positionAt(document.getText().length)
                     );
-                    return [vscode.TextEdit.replace(fullRange, data)];
+                    return [vscode.TextEdit.replace(fullRange, gitService.commandsToDo(commands))];
                 })
             );
         });
@@ -173,9 +172,8 @@ export class RebaseEditorProvider implements vscode.CustomTextEditorProvider {
         // Replace first char on itself to make document modified
         const edit = new vscode.WorkspaceEdit();
         const firstCharRange = new vscode.Range(0, 0, 0, 1);
-        const firstChar = document.getText(firstCharRange);
 
-        edit.replace(document.uri, firstCharRange, firstChar);
+        edit.replace(document.uri, firstCharRange, document.getText(firstCharRange));
         await vscode.workspace.applyEdit(edit);
     }
 
